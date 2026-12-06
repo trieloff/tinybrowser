@@ -3142,6 +3142,478 @@ mod time_zone_tests {
 }
 
 #[cfg(test)]
+mod intl_tests {
+    use super::{Engine, FrameId, Mount, ResponseHead};
+    use crate::test_services::NullServices;
+    use std::sync::Arc;
+    use url::Url;
+
+    fn engine() -> Engine {
+        let mut engine = Engine::new(
+            Arc::new(NullServices::default()),
+            Arc::new(crate::js::Stop::new()),
+            Arc::new(tokio::sync::Notify::new()),
+            net::ValidIdentity::default(),
+        );
+        engine
+            .mount_frame(
+                FrameId::MAIN,
+                &Mount {
+                    head: ResponseHead::local(
+                        Url::parse("https://example.test/").expect("URL"),
+                        Some("text/html".to_owned()),
+                        None,
+                    ),
+                    tab: crate::protocol::TabState::default(),
+                    body: b"<!doctype html><title>intl</title>".to_vec(),
+                },
+            )
+            .expect("mount");
+        let _ready = engine.drain_ready();
+        engine
+    }
+
+    fn evaluate(engine: &mut Engine, source: &str) -> String {
+        engine.eval_in(FrameId::MAIN, source).expect("evaluate")
+    }
+
+    #[test]
+    fn collator_honours_every_option_and_the_cache_key() {
+        let mut engine = engine();
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "const c = new Intl.Collator('en-US'); \
+                 [c.compare('a', 'b') < 0, c.compare('b', 'a') > 0, \
+                  c.compare('a', 'a') === 0].join(',')"
+            ),
+            "true,true,true"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('en-US', {sensitivity: 'base'}).compare('a', 'A')"
+            ),
+            "0"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('en-US', {sensitivity: 'accent'}).compare('a', 'á') !== 0"
+            ),
+            "true"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('en-US', {sensitivity: 'case'}).compare('a', 'á')"
+            ),
+            "0"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('en-US', {ignorePunctuation: true}).compare('ab', 'a-b')"
+            ),
+            "0"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('en-US', {numeric: true}).compare('2', '10') < 0"
+            ),
+            "true"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('en-US', {sensitivity: 'base'}).compare('A', 'a') + \
+                 ',' + (new Intl.Collator('en-US', {sensitivity: 'variant'}) \
+                   .compare('A', 'a') !== 0)"
+            ),
+            "0,true"
+        );
+        assert_eq!(evaluate(&mut engine, "'a'.localeCompare('b') < 0"), "true");
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('de-DE', {usage: 'search'}).compare('a', 'b') < 0"
+            ),
+            "true"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "'Z'.localeCompare('z', 'en-US', {caseFirst: 'upper'}) < 0"
+            ),
+            "true"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('zh-CN').compare('一', '二')"
+            ),
+            "1"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('ja-JP').compare('あ', 'い') < 0"
+            ),
+            "true"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Collator('ko-KR').compare('가', '나') < 0"
+            ),
+            "true"
+        );
+    }
+
+    #[test]
+    fn plural_rules_select_categories_and_ranges() {
+        let mut engine = engine();
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "(() => { const p = new Intl.PluralRules('en-US'); \
+                 return [p.select(1), p.select(2), p.select(1.5)].join(','); })()"
+            ),
+            "one,other,other"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "const o = new Intl.PluralRules('en-US', {type: 'ordinal'}); \
+                 [o.select(1), o.select(2), o.select(3), o.select(4)].join(',')"
+            ),
+            "one,two,few,other"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.PluralRules('en-US').select('1.0') + ',' + \
+                 new Intl.PluralRules('en-US').select(NaN)"
+            ),
+            "one,other"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.PluralRules('en-US', {minimumFractionDigits: 1}).select(1)"
+            ),
+            "other"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "(() => { const p = new Intl.PluralRules('en-US'); \
+                 return [p.selectRange(1, 1), p.selectRange(1, 2)].join(','); })()"
+            ),
+            "one,other"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "try { new Intl.PluralRules('en-US').selectRange(NaN, 1); 'no' } \
+                 catch (error) { error.name }"
+            ),
+            "RangeError"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.PluralRules('ja').resolvedOptions().pluralCategories.join(',')"
+            ),
+            "other"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "(() => { const p = new Intl.PluralRules('en-US'); \
+                 return [p.resolvedOptions().type, \
+                   p.resolvedOptions().pluralCategories.join(',')].join(' '); })()"
+            ),
+            "cardinal one,other"
+        );
+    }
+
+    #[test]
+    fn relative_time_formats_units_style_and_parts() {
+        let mut engine = engine();
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "const r = new Intl.RelativeTimeFormat('en-US'); \
+                 [r.format(-1, 'day'), r.format(2, 'days')].join('|')"
+            ),
+            "1 day ago|in 2 days"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.RelativeTimeFormat('de-DE').format(-1, 'day')"
+            ),
+            "vor 1 Tag"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.RelativeTimeFormat('en-US', {numeric: 'auto'}).format(0, 'day')"
+            ),
+            "today"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "const parts = new Intl.RelativeTimeFormat('en-US').formatToParts(1, 'day'); \
+                 [parts.map((part) => part.type).join(','), parts[1].unit].join(' ')"
+            ),
+            "literal,integer,literal day"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "try { new Intl.RelativeTimeFormat('en-US').format(Infinity, 'day'); 'no' } \
+                 catch (error) { error.name }"
+            ),
+            "RangeError"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "try { new Intl.RelativeTimeFormat('en-US').format(1, 'fortnight'); 'no' } \
+                 catch (error) { error.name }"
+            ),
+            "RangeError"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.RelativeTimeFormat('en-US', {style: 'short'}) \
+                 .resolvedOptions().style"
+            ),
+            "short"
+        );
+    }
+
+    #[test]
+    fn list_format_applies_type_style_and_iterables() {
+        let mut engine = engine();
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.ListFormat('en-US').format(['a', 'b', 'c'])"
+            ),
+            "a, b, and c"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.ListFormat('en-US', {type: 'disjunction'}).format(['a', 'b', 'c'])"
+            ),
+            "a, b, or c"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.ListFormat('en-US', {type: 'unit'}).format(['a', 'b', 'c'])"
+            ),
+            "a, b, c"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.ListFormat('es-ES').format(['a', 'b'])"
+            ),
+            "a y b"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.ListFormat('de-DE').format(['a', 'b'])"
+            ),
+            "a und b"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.ListFormat('en-US').format(new Set(['a', 'b']))"
+            ),
+            "a and b"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "const parts = new Intl.ListFormat('en-US').formatToParts(['a', 'b']); \
+                 parts.map((part) => part.type).join(',')"
+            ),
+            "element,literal,element"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "[new Intl.ListFormat('en-US').format([]), \
+                  new Intl.ListFormat('en-US').format(['a'])].join('|')"
+            ),
+            "|a"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "try { new Intl.ListFormat('en-US').format([1]); 'no' } \
+                 catch (error) { error.name }"
+            ),
+            "TypeError"
+        );
+    }
+
+    #[test]
+    fn segmenter_uses_unicode_boundaries_and_utf16_indices() {
+        let mut engine = engine();
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "(() => { const s = new Intl.Segmenter('en-US', {granularity: 'grapheme'}); \
+                 const parts = [...s.segment('😀a')]; \
+                 return [parts.map((part) => part.segment).join('|'), \
+                  parts.map((part) => part.index).join(',')].join(' '); })()"
+            ),
+            "😀|a 0,2"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "(() => { const s = new Intl.Segmenter('en-US', {granularity: 'word'}); \
+                 return [...s.segment('Hello, world!')] \
+                   .filter((part) => part.isWordLike) \
+                   .map((part) => part.segment).join(','); })()"
+            ),
+            "Hello,world"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "(() => { const s = new Intl.Segmenter('en-US', {granularity: 'sentence'}); \
+                 return [...s.segment('One. Two!')].map((part) => part.segment).join('|'); })()"
+            ),
+            "One. |Two!"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.Segmenter('en-US', {granularity: 'word'}) \
+                   .segment('Hello world').containing(7).segment"
+            ),
+            "world"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "(() => { const s = new Intl.Segmenter('en-US', {granularity: 'grapheme'}); \
+                 return s.segment('abc').containing(3); })()"
+            ),
+            ""
+        );
+    }
+
+    #[test]
+    fn unknown_locales_fall_back_to_en_us_and_supported_locales_reports_matches() {
+        let mut engine = engine();
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "['de-AT', 'xx-YY', 'en-GB', 'ja-JP'].map((tag) => \
+                   new Intl.Collator(tag).resolvedOptions().locale).join(',')"
+            ),
+            "de-DE,en-US,en-US,ja-JP"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "['Collator', 'PluralRules', 'RelativeTimeFormat', 'ListFormat', 'Segmenter', \
+                  'NumberFormat', 'DateTimeFormat'] \
+                   .map((name) => new Intl[name]('tlh').resolvedOptions().locale) \
+                   .join(',')"
+            ),
+            "en-US,en-US,en-US,en-US,en-US,en-US,en-US"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "Intl.Collator.supportedLocalesOf(['de-AT', 'xx', 'en-GB', 'ja']).join(',')"
+            ),
+            "de-AT,en-GB,ja"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "Intl.PluralRules.supportedLocalesOf(['fr-CA', 'zh-TW']).join(',')"
+            ),
+            "fr-CA,zh-TW"
+        );
+    }
+
+    #[test]
+    fn new_constructors_expose_the_ecma_402_shape() {
+        let mut engine = engine();
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "['Collator', 'PluralRules', 'RelativeTimeFormat', 'ListFormat', 'Segmenter'] \
+                   .map((name) => typeof Intl[name]).join(',')"
+            ),
+            "function,function,function,function,function"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "['Collator', 'PluralRules', 'RelativeTimeFormat', 'ListFormat', 'Segmenter'] \
+                   .map((name) => Object.prototype.toString.call(new Intl[name]())).join(',')"
+            ),
+            "[object Intl.Collator],[object Intl.PluralRules],[object Intl.RelativeTimeFormat],\
+             [object Intl.ListFormat],[object Intl.Segmenter]"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "[new Intl.Collator().compare.length, Intl.PluralRules.prototype.select.length, \
+                  Intl.RelativeTimeFormat.prototype.format.length, \
+                  Intl.ListFormat.prototype.format.length, \
+                  Intl.Segmenter.prototype.segment.length].join(',')"
+            ),
+            "2,1,2,1,1"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "Intl.Collator('en-US').resolvedOptions().usage"
+            ),
+            "sort"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "['PluralRules', 'RelativeTimeFormat', 'ListFormat', 'Segmenter'] \
+                   .map((name) => { \
+                     try { Intl[name]('en-US'); return 'no'; } \
+                     catch (error) { return error.name; } \
+                   }).join(',')"
+            ),
+            "TypeError,TypeError,TypeError,TypeError"
+        );
+        assert_eq!(
+            evaluate(
+                &mut engine,
+                "new Intl.RelativeTimeFormat('en-US').formatToParts(1, 'day')[0].value"
+            ),
+            "in "
+        );
+    }
+}
+
+#[cfg(test)]
 mod data_url_tests {
     use super::decode_data_url_bounded;
     use crate::protocol::MAX_RESPONSE_BODY_BYTES;
