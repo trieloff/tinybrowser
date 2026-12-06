@@ -1,0 +1,45 @@
+name: Focused CDP fixture
+on:
+  push:
+    branches: ['checks/inspector-70aebbe04']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/build-env
+        with:
+          apt: libssl-dev pkg-config
+          sccache: 'false'
+      - run: cargo test -p tinybrowser --test browser renderer_crash_emits_target_crashed_and_recovers_on_navigate
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: TINYBROWSER_BINARY="$PWD/target/debug/tinybrowser" tools/playwright/run internal-bridge.spec.js
+      - name: Upstream Playwright page basics
+        run: |
+          node tools/playwright/upstream-setup.mjs
+          TINYBROWSER_BINARY="$PWD/target/debug/tinybrowser" node tools/playwright/upstream-run.mjs --spec page-basic.spec.ts
+      - name: WebDriver WPT smoke
+        if: always() && !cancelled()
+        run: |
+          git submodule update --init --depth 1 third_party/wpt
+          python3 tools/wpt/cli.py run webdriver dom/nodes/Document-URL.html --binary "$PWD/target/debug/tinybrowser" -- --processes 1
+      - name: Workspace gate
+        if: always() && !cancelled()
+        run: tools/check clippy
+      - name: Verify the fixture detects missing crash replay
+        if: always() && !cancelled()
+        run: |
+          sed -i '/PageHandler::InspectorEnable => {/,/PageHandler::InspectorDisable => {/s/if crashed {/if false {/' crates/cdp/src/core/session.rs
+          git diff --exit-code --quiet && exit 1
+          if cargo test -p tinybrowser --test browser renderer_crash_emits_target_crashed_and_recovers_on_navigate > "$RUNNER_TEMP/mutation.log" 2>&1; then exit 1; fi
+          tail -30 "$RUNNER_TEMP/mutation.log"
+          grep 'cdp::renderer_crash_emits_target_crashed_and_recovers_on_navigate .* FAILED' "$RUNNER_TEMP/mutation.log"
