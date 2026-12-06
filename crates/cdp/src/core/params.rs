@@ -24,6 +24,13 @@ impl<'a> RawParams<'a> {
     pub(crate) fn parse<T: DeserializeOwned>(self) -> Result<T, DispatchError> {
         T::deserialize(self.0).map_err(|error| DispatchError::InvalidParams(error.to_string()))
     }
+
+    pub(crate) fn required_bool(self, name: &str) -> Result<bool, DispatchError> {
+        self.0
+            .get(name)
+            .and_then(Value::as_bool)
+            .ok_or_else(|| DispatchError::InvalidParams(name.to_owned()))
+    }
 }
 
 #[derive(Debug, Deserialize)]
