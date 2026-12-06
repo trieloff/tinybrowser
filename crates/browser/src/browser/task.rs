@@ -50,6 +50,7 @@ impl TabRecord {
 
 #[derive(Clone)]
 pub(crate) struct TabRegistry {
+    lifecycle: broadcast::Sender<BrowserLifecycleEvent>,
     records: Arc<Mutex<HashMap<TabId, TabRecord>>>,
 }
 
@@ -57,7 +58,16 @@ impl TabRegistry {
     pub(super) fn new() -> Self {
         Self {
             records: Arc::new(Mutex::new(HashMap::new())),
+            lifecycle: broadcast::Sender::new(super::LIFECYCLE_EVENT_CAPACITY),
         }
+    }
+
+    pub(super) fn subscribe(&self) -> broadcast::Receiver<BrowserLifecycleEvent> {
+        self.lifecycle.subscribe()
+    }
+
+    pub(crate) fn notify(&self, event: BrowserLifecycleEvent) {
+        let _ = self.lifecycle.send(event);
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<TabId, TabRecord>> {
@@ -509,24 +519,18 @@ pub(crate) struct BrowserTask {
     context: Arc<BrowserContext>,
     renderers: Arc<RendererProcessManager>,
     tabs: TabRegistry,
-    lifecycle: broadcast::Sender<BrowserLifecycleEvent>,
     network_broker: Arc<NetworkBroker>,
     prompt_broker: Arc<PromptBroker>,
     next_tab: Option<u64>,
 }
 
 impl BrowserTask {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "browser actor owns its subsystems"
-    )]
     pub(super) fn new(
         commands: mpsc::Receiver<Command>,
         closed: watch::Sender<bool>,
         context: Arc<BrowserContext>,
         tabs: TabRegistry,
         renderers: Arc<RendererProcessManager>,
-        lifecycle: broadcast::Sender<BrowserLifecycleEvent>,
         network_broker: Arc<NetworkBroker>,
         prompt_broker: Arc<PromptBroker>,
     ) -> Self {
@@ -536,7 +540,6 @@ impl BrowserTask {
             context,
             renderers,
             tabs,
-            lifecycle,
             network_broker,
             prompt_broker,
             next_tab: Some(1),
@@ -609,7 +612,7 @@ impl BrowserTask {
         );
         let handle = task.handle.clone();
         self.tabs.insert(id, task);
-        let _ = self.lifecycle.send(BrowserLifecycleEvent::TabCreated {
+        self.tabs.notify(BrowserLifecycleEvent::TabCreated {
             tab: id,
             user_context,
             opener,
@@ -626,7 +629,7 @@ impl BrowserTask {
         self.network_broker.clear_tab(id);
         rt::spawn(async move { task.shutdown().await });
         self.context.close_tab(id);
-        let _ = self.lifecycle.send(BrowserLifecycleEvent::TabClosed {
+        self.tabs.notify(BrowserLifecycleEvent::TabClosed {
             tab: id,
             user_context,
         });

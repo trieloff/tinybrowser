@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use url::Url;
 
 use crate::assignment::{Assignment, RendererWake};
-use crate::browser::{TabNames, TabRegistry};
+use crate::browser::{BrowserLifecycleEvent, TabNames, TabRegistry};
 use crate::context::{PartitionServices, UserContextId};
 use crate::exchange::{self, RequestId, ServerInput};
 use crate::frames::FrameInfo;
@@ -306,6 +306,9 @@ enum Command {
 }
 
 enum InspectionCommand {
+    IsCrashed {
+        reply: ReplySender<bool>,
+    },
     DocumentUrl {
         frame: FrameId,
         reply: ReplySender<String>,
@@ -775,6 +778,11 @@ impl TabHandle {
                 },
                 exchange::Error::Closed | exchange::Error::Protocol => TabError::ActorStopped,
             })
+    }
+
+    pub async fn is_crashed(&self) -> Result<bool, TabError> {
+        self.ask(|reply| Command::Inspect(InspectionCommand::IsCrashed { reply }))
+            .await
     }
 
     pub async fn last_navigation_failed(&self) -> Result<bool, TabError> {
@@ -1315,7 +1323,6 @@ impl Tab {
                 .and_then(reply_unit)?;
         }
         self.drop_renderer();
-        self.crashed = false;
         self.events_rx = Some(handle.subscribe());
         self.site = Some(site.clone());
         self.renderer = Some(handle);
@@ -1335,7 +1342,7 @@ impl Tab {
         self.site = Some(assignment.site.clone());
         self.events_rx = Some(assignment.subscribe());
         self.renderer = Some(assignment);
-        self.crashed = false;
+        self.renderer_mounted();
         // https://html.spec.whatwg.org/multipage/browsing-the-web.html#creating-a-new-browsing-context
         if navigates {
             self.document_loaded = false;
@@ -1356,7 +1363,9 @@ impl Tab {
             .mount(FrameId::MAIN, generation, mount)
             .await
             .and_then(reply_unit);
-        if result.is_err() {
+        if result.is_ok() {
+            self.renderer_mounted();
+        } else {
             self.drop_renderer();
         }
         result
@@ -1425,7 +1434,9 @@ impl Tab {
                     }
                 }
                 let result = stream.finish().await.and_then(reply_unit);
-                if result.is_err() {
+                if result.is_ok() {
+                    self.renderer_mounted();
+                } else {
                     self.drop_renderer();
                 }
                 result.map(|()| captured)
@@ -1441,10 +1452,19 @@ impl Tab {
         self.renderer = None;
     }
 
+    fn renderer_mounted(&mut self) {
+        if std::mem::take(&mut self.crashed) {
+            self.tabs
+                .notify(BrowserLifecycleEvent::RendererReloadedAfterCrash { tab: self.id });
+        }
+    }
+
     async fn mark_crashed(&mut self) {
         self.drop_renderer();
         if !self.crashed {
             self.crashed = true;
+            self.tabs
+                .notify(BrowserLifecycleEvent::RendererCrashed { tab: self.id });
             self.record_event(TabEvent::Crashed).await;
         }
     }
@@ -2848,7 +2868,7 @@ impl InspectionCommand {
             Self::Frames { reply } => reply.is_closed(),
             Self::Opener { reply } => reply.is_closed(),
             Self::History { reply } => reply.is_closed(),
-            Self::LastNavigationFailed { reply } => reply.is_closed(),
+            Self::IsCrashed { reply } | Self::LastNavigationFailed { reply } => reply.is_closed(),
         }
     }
 
@@ -2896,6 +2916,9 @@ impl InspectionCommand {
             Self::TraverseHistory { step, reply } => {
                 let result = tab.traverse(step, FrameId::MAIN).await;
                 let _result = reply.send(result);
+            }
+            Self::IsCrashed { reply } => {
+                let _result = reply.send(Ok(tab.crashed));
             }
             Self::LastNavigationFailed { reply } => {
                 let _result = reply.send(Ok(tab.navigation_failed));

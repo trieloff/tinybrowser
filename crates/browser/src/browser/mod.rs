@@ -44,6 +44,12 @@ pub enum BrowserLifecycleEvent {
         user_context: UserContextId,
         opener: Option<TabId>,
     },
+    RendererCrashed {
+        tab: TabId,
+    },
+    RendererReloadedAfterCrash {
+        tab: TabId,
+    },
     TabClosed {
         tab: TabId,
         user_context: UserContextId,
@@ -116,7 +122,6 @@ pub struct BrowserHandle {
     renderers: Arc<OnceLock<Arc<RendererProcessManager>>>,
     // https://wicg.github.io/ua-client-hints/#http-ua-hints
     identity: Arc<net::ValidIdentity>,
-    lifecycle: broadcast::Sender<BrowserLifecycleEvent>,
     network_broker: Arc<NetworkBroker>,
     prompt_broker: Arc<PromptBroker>,
     next_automation_session: Arc<AtomicU64>,
@@ -191,7 +196,6 @@ impl Browser {
         let identity = Arc::new(context.identity());
         let (commands, commands_rx) = mpsc::channel(BROWSER_COMMAND_CAPACITY);
         let (closed_tx, closed) = watch::channel(false);
-        let (lifecycle, _) = broadcast::channel(LIFECYCLE_EVENT_CAPACITY);
         let tabs = TabRegistry::new();
         let renderers_slot = Arc::new(OnceLock::new());
         let handle = BrowserHandle {
@@ -201,7 +205,6 @@ impl Browser {
             tabs: tabs.clone(),
             renderers: Arc::clone(&renderers_slot),
             identity: Arc::clone(&identity),
-            lifecycle: lifecycle.clone(),
             network_broker: Arc::clone(&network_broker),
             prompt_broker: Arc::clone(&prompt_broker),
             next_automation_session: Arc::new(AtomicU64::new(1)),
@@ -221,7 +224,6 @@ impl Browser {
             context,
             tabs,
             renderers,
-            lifecycle,
             network_broker,
             prompt_broker,
         );
@@ -254,7 +256,7 @@ impl BrowserHandle {
 
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<BrowserLifecycleEvent> {
-        self.lifecycle.subscribe()
+        self.tabs.subscribe()
     }
 
     #[must_use]
@@ -816,7 +818,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use net::{CookieRecord, CookieSameSite};
-    use tokio::sync::{broadcast, mpsc, watch};
+    use tokio::sync::{mpsc, watch};
     use webstorage::{StorageKey, StorageKind};
 
     use super::{
@@ -845,7 +847,6 @@ mod tests {
         let identity = Arc::new(context.identity());
         let (commands, commands_rx) = mpsc::channel(4);
         let (_closed_tx, closed) = watch::channel(false);
-        let (lifecycle, _) = broadcast::channel(4);
         let handle = BrowserHandle {
             commands,
             closed,
@@ -853,7 +854,6 @@ mod tests {
             tabs: TabRegistry::new(),
             renderers: Arc::new(OnceLock::new()),
             identity,
-            lifecycle,
             network_broker: Arc::new(NetworkBroker::new()),
             prompt_broker: Arc::new(PromptBroker::new()),
             next_automation_session: Arc::new(AtomicU64::new(1)),

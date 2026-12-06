@@ -578,6 +578,8 @@ fn lifecycle_task(
                         .await;
                     realm::on_tab_created(&state, tab).await;
                 }
+                BrowserLifecycleEvent::RendererCrashed { .. }
+                | BrowserLifecycleEvent::RendererReloadedAfterCrash { .. } => {}
                 BrowserLifecycleEvent::TabClosed { tab, user_context } => {
                     realm::on_tab_closed(&state, tab, &user_context).await;
                     let info = json!({

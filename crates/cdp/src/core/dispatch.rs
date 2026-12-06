@@ -68,6 +68,8 @@ pub(crate) enum Handler {
 
 #[derive(Clone, Copy)]
 pub(crate) enum PageHandler {
+    InspectorEnable,
+    InspectorDisable,
     Enable,
     Disable,
     Navigate,
@@ -272,6 +274,16 @@ const ROUTES: &[Route] = &[
         method: "Network.clearBrowserCookies",
         target: TargetClass::Both,
         handler: Handler::ClearBrowserCookies,
+    },
+    Route {
+        method: "Inspector.enable",
+        target: TargetClass::Page,
+        handler: Handler::Page(PageHandler::InspectorEnable),
+    },
+    Route {
+        method: "Inspector.disable",
+        target: TargetClass::Page,
+        handler: Handler::Page(PageHandler::InspectorDisable),
     },
     Route {
         method: "Page.enable",

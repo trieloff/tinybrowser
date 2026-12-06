@@ -1452,14 +1452,19 @@ fn renderer_crash_emits_target_crashed_and_recovers_on_navigate() {
         .call("Target.createTarget", &json!({"url": "about:blank"}), None)
         .expect("create");
     let target_id = created["targetId"].as_str().expect("target id").to_owned();
-    let attached = client
-        .call(
-            "Target.attachToTarget",
-            &json!({"targetId": target_id, "flatten": true}),
-            None,
-        )
-        .expect("attach");
-    let session = attached["sessionId"].as_str().expect("session").to_owned();
+    let attach = |client: &mut cdp::Client| {
+        client
+            .call(
+                "Target.attachToTarget",
+                &json!({"targetId": target_id, "flatten": true}),
+                None,
+            )
+            .expect("attach")["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned()
+    };
+    let session = attach(&mut client);
     client
         .call("Page.enable", &json!({}), Some(&session))
         .expect("page enable");
@@ -1468,6 +1473,27 @@ fn renderer_crash_emits_target_crashed_and_recovers_on_navigate() {
     assert_eq!(
         evaluate(&mut client, &session, "document.title"),
         json!("alive")
+    );
+
+    let mut observer = fixture.connect();
+    let inspecting = attach(&mut observer);
+    observer
+        .call("Page.getFrameTree", &json!({}), Some(&inspecting))
+        .expect("frame tree");
+    let muted = attach(&mut observer);
+    for id in [&inspecting, &muted] {
+        assert_eq!(
+            observer
+                .call("Inspector.enable", &json!({}), Some(id))
+                .expect("enable"),
+            json!({})
+        );
+    }
+    assert_eq!(
+        observer
+            .call("Inspector.disable", &json!({}), Some(&muted))
+            .expect("disable"),
+        json!({})
     );
 
     let renderers = renderer_children(daemon);
@@ -1503,6 +1529,11 @@ fn renderer_crash_emits_target_crashed_and_recovers_on_navigate() {
     assert!(saw_inspector, "missing Inspector.targetCrashed");
     assert!(saw_target, "missing Target.targetCrashed");
 
+    let late = attach(&mut observer);
+    observer
+        .call("Inspector.enable", &json!({}), Some(&late))
+        .expect("enable after crash");
+
     let after_crash = client.call(
         "Runtime.evaluate",
         &json!({"expression": "1 + 1", "returnByValue": true}),
@@ -1525,6 +1556,33 @@ fn renderer_crash_emits_target_crashed_and_recovers_on_navigate() {
         evaluate(&mut client, &session, "document.title"),
         json!("alive")
     );
+
+    let mut events = Vec::new();
+    while let Some(event) = observer
+        .read_event(Duration::from_millis(200))
+        .expect("read observer")
+    {
+        if event["method"]
+            .as_str()
+            .is_some_and(|method| method.starts_with("Inspector."))
+        {
+            events.push(event);
+        }
+    }
+    for id in [&inspecting, &late] {
+        let messages: Vec<_> = events
+            .iter()
+            .filter(|event| event["sessionId"] == json!(id))
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                &json!({"sessionId": id, "method": "Inspector.targetCrashed", "params": {}}),
+                &json!({"sessionId": id, "method": "Inspector.targetReloadedAfterCrash", "params": {}}),
+            ]
+        );
+    }
+    assert_eq!(events.len(), 4, "disabled session must stay silent");
 }
 
 // https://chromedevtools.github.io/devtools-protocol/tot/Runtime/#event-executionContextCreated
