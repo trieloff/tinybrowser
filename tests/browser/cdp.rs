@@ -2,7 +2,10 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use crate::fixture::{Fixture, TestServer, evaluate, load_page, ok, open_page, renderer_children};
+use crate::fixture::{
+    Fixture, TestServer, attach, attach_target, evaluate, load_page, ok, open_page,
+    renderer_children,
+};
 use serde_json::json;
 
 fn start() -> (Fixture, cdp::Client) {
@@ -1452,22 +1455,7 @@ fn renderer_crash_emits_target_crashed_and_recovers_on_navigate() {
         .call("Target.createTarget", &json!({"url": "about:blank"}), None)
         .expect("create");
     let target_id = created["targetId"].as_str().expect("target id").to_owned();
-    let attach = |client: &mut cdp::Client| {
-        client
-            .call(
-                "Target.attachToTarget",
-                &json!({"targetId": target_id, "flatten": true}),
-                None,
-            )
-            .expect("attach")["sessionId"]
-            .as_str()
-            .expect("session id")
-            .to_owned()
-    };
-    let session = attach(&mut client);
-    client
-        .call("Page.enable", &json!({}), Some(&session))
-        .expect("page enable");
+    let session = attach(&mut client, &target_id);
 
     navigate_and_wait_load(&mut client, &session, &url);
     assert_eq!(
@@ -1476,11 +1464,11 @@ fn renderer_crash_emits_target_crashed_and_recovers_on_navigate() {
     );
 
     let mut observer = fixture.connect();
-    let inspecting = attach(&mut observer);
+    let inspecting = attach_target(&mut observer, &target_id);
     observer
         .call("Page.getFrameTree", &json!({}), Some(&inspecting))
         .expect("frame tree");
-    let muted = attach(&mut observer);
+    let muted = attach_target(&mut observer, &target_id);
     for id in [&inspecting, &muted] {
         assert_eq!(
             observer
@@ -1529,7 +1517,7 @@ fn renderer_crash_emits_target_crashed_and_recovers_on_navigate() {
     assert!(saw_inspector, "missing Inspector.targetCrashed");
     assert!(saw_target, "missing Target.targetCrashed");
 
-    let late = attach(&mut observer);
+    let late = attach_target(&mut observer, &target_id);
     observer
         .call("Inspector.enable", &json!({}), Some(&late))
         .expect("enable after crash");
@@ -1557,6 +1545,10 @@ fn renderer_crash_emits_target_crashed_and_recovers_on_navigate() {
         json!("alive")
     );
 
+    assert_inspector_lifecycle(&mut observer, [&inspecting, &late]);
+}
+
+fn assert_inspector_lifecycle(observer: &mut cdp::Client, sessions: [&str; 2]) {
     let mut events = Vec::new();
     while let Some(event) = observer
         .read_event(Duration::from_millis(200))
@@ -1569,7 +1561,7 @@ fn renderer_crash_emits_target_crashed_and_recovers_on_navigate() {
             events.push(event);
         }
     }
-    for id in [&inspecting, &late] {
+    for id in sessions {
         let messages: Vec<_> = events
             .iter()
             .filter(|event| event["sessionId"] == json!(id))

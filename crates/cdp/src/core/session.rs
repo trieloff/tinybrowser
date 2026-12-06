@@ -1803,34 +1803,8 @@ impl Session {
             | PageHandler::RuntimeCallFunctionOn
             | PageHandler::RuntimeRunScript
             | PageHandler::Navigate => Err(DispatchError::MethodNotFound),
-            // https://chromedevtools.github.io/devtools-protocol/tot/Inspector/#method-enable
-            PageHandler::InspectorEnable => {
-                let crashed = tab
-                    .is_crashed()
-                    .await
-                    .map_err(|error| DispatchError::Failed(error.to_string()))?;
-                if crashed {
-                    self.push_session_event(session, "Inspector.targetCrashed", &json!({}));
-                }
-                self.inspectors.insert(
-                    (tab.id(), session.map(str::to_owned)),
-                    InspectorState {
-                        enabled: Some(true),
-                        reported_crash: crashed,
-                    },
-                );
-                Ok(json!({}))
-            }
-            // https://chromedevtools.github.io/devtools-protocol/tot/Inspector/#method-disable
-            PageHandler::InspectorDisable => {
-                self.inspectors.insert(
-                    (tab.id(), session.map(str::to_owned)),
-                    InspectorState {
-                        enabled: Some(false),
-                        reported_crash: false,
-                    },
-                );
-                Ok(json!({}))
+            PageHandler::SetInspectorEnabled(enabled) => {
+                self.set_inspector_enabled(tab, session, enabled).await
             }
             PageHandler::Enable => self.page_enable(tab, session),
             PageHandler::Disable => Ok(self.page_disable(tab, session)),
@@ -1921,6 +1895,32 @@ impl Session {
                 run_script(method, params, tab, world.as_deref(), files).await
             }
         }
+    }
+
+    // https://chromedevtools.github.io/devtools-protocol/tot/Inspector/#method-enable
+    // https://chromedevtools.github.io/devtools-protocol/tot/Inspector/#method-disable
+    async fn set_inspector_enabled(
+        &mut self,
+        tab: &TabHandle,
+        session: Option<&str>,
+        enabled: bool,
+    ) -> Result<Value, DispatchError> {
+        let crashed = enabled
+            && tab
+                .is_crashed()
+                .await
+                .map_err(|error| DispatchError::Failed(error.to_string()))?;
+        if crashed {
+            self.push_session_event(session, "Inspector.targetCrashed", &json!({}));
+        }
+        self.inspectors.insert(
+            (tab.id(), session.map(str::to_owned)),
+            InspectorState {
+                enabled: Some(enabled),
+                reported_crash: crashed,
+            },
+        );
+        Ok(json!({}))
     }
 
     fn page_enable(
