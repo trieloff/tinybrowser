@@ -1,0 +1,68 @@
+name: CDP contribution checks
+on:
+  push:
+    branches: ['checks/network-gates-d7040ee8c']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  OPENSSL_NO_VENDOR: '1'
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/build-env
+        with:
+          apt: libssl-dev pkg-config
+          components: rust-src clippy rustfmt
+          targets: wasm32-wasip2
+          submodules: wpt
+      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tools/playwright/package-lock.json
+      - name: Workspace gate
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: "sccache"
+        run: tools/check clippy
+      - name: Tests
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: "sccache"
+        run: cargo test -p cdp --lib
+      - name: Playwright internal bridge
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: "sccache"
+        run: tools/playwright/run internal-bridge.spec.js
+      - name: Fetch WPT smoke
+        run: python3 tools/wpt/cli.py run webdriver --binary "$PWD/target/debug/tinybrowser" fetch/api/basic/scheme-data.any.html -- --processes 1
+
+  playwright:
+    name: playwright
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/build-env
+        with:
+          apt: libssl-dev pkg-config
+      - name: Build tinybrowser
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: "sccache"
+        run: cargo build --profile wpt -p tinybrowser
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Setup upstream Playwright
+        run: node tools/playwright/upstream-setup.mjs
+      - name: Run upstream Playwright gate
+        run: TINYBROWSER_BINARY="$PWD/target/wpt/tinybrowser" node tools/playwright/upstream-run.mjs --spec page-basic.spec.ts
+
